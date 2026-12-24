@@ -1,0 +1,83 @@
+name: Library correctness and Hex compatibility
+"on":
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.os }} / Elixir ${{ matrix.beam.elixir }} / OTP ${{ matrix.beam.otp }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+        beam:
+          - {elixir: '1.18.0', otp: '25'}
+          - {elixir: '1.18.4', otp: '26'}
+          - {elixir: '1.18.3', otp: '27'}
+          - {elixir: '1.19.5', otp: '28'}
+          - {elixir: '1.20', otp: '29'}
+    env:
+      ARCHIVE: redb-0.1.0.tar
+      RUSTUP_TOOLCHAIN: 1.96.1
+      EXPECTED_OTP: ${{ matrix.beam.otp }}
+      EXPECTED_ELIXIR: ${{ matrix.beam.elixir }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify native host and package
+        shell: bash
+        run: |
+          case "$RUNNER_OS/$RUNNER_ARCH/$(uname -sm)" in
+            "macOS/ARM64/Darwin arm64") sw_vers ;;
+            "Linux/X64/Linux x86_64") getconf GNU_LIBC_VERSION ;;
+            *) exit 1 ;;
+          esac
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124
+        with:
+          otp-version: ${{ matrix.beam.otp }}
+          elixir-version: ${{ matrix.beam.elixir }}-otp-${{ matrix.beam.otp }}
+      - name: Verify runtime
+        run: |
+          elixir --version
+          elixir -e '
+            otp = System.otp_release()
+            true = otp == System.fetch_env!("EXPECTED_OTP")
+            wanted = System.fetch_env!("EXPECTED_ELIXIR")
+            true = System.version() == wanted or String.starts_with?(System.version(), wanted <> ".")
+            IO.puts(File.read!(Path.join([to_string(:code.root_dir()), "releases", otp, "OTP_VERSION"])))
+          '
+      - name: Build Hex archive
+        run: mix hex.build --output "$ARCHIVE"
+      - name: Install without Rust
+        shell: bash
+        run: |
+          python=$(command -v python3)
+          export PATH="$(dirname "$(command -v mix)")":"$(dirname "$(command -v erl)")":/usr/bin:/bin:/usr/sbin:/sbin
+          "$python" -B scripts/check_hex_package.py "$ARCHIVE" --mode precompiled
+          "$python" -B scripts/check_hex_package.py "$ARCHIVE" --mode corrupt
+          "$python" -B scripts/check_hex_package.py "$ARCHIVE" --mode missing
+      - name: Force source build
+        if: ${{ !cancelled() }}
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc -Vv
+          python3 -B scripts/check_hex_package.py "$ARCHIVE" --mode source
+      - name: Full ExUnit suite
+        if: ${{ !cancelled() }}
+        run: |
+          mix deps.get --check-locked
+          cargo build --locked --release --manifest-path native/redb_nif/Cargo.toml --example fixture
+          mix test --warnings-as-errors
+      - name: Lifecycle stress
+        if: ${{ !cancelled() }}
+        run: |
+          elixir -pa _build/test/lib/redb/ebin -pa _build/test/lib/telemetry/ebin \
+            -e '{:ok, _} = Application.ensure_all_started(:redb)' -r scripts/lifecycle.exs

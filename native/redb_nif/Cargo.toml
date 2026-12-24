@@ -1,0 +1,29 @@
+[package]
+name = "redb_nif"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[workspace]
+members = ["test"]
+
+[workspace.dependencies]
+redb = "=5.0.1"
+rustler = "=0.38.0"
+libc = "0.2"
+
+[dependencies]
+redb.workspace = true
+rustler.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+test-hooks = []
+
+# inventory 0.3.27 expands a legacy target_os check in Rustler macros.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("qnx"))'] }
